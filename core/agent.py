@@ -25,7 +25,7 @@ import capabilities
 import config
 import deadline as deadline_mod
 import permissions
-from core import checkpoints, elevation, llm, prompt, registry, replay, skills, toolbox
+from core import checkpoints, elevation, errors, llm, prompt, registry, replay, skills, toolbox
 from core import feeling as feeling_mod
 from core.results import (_argument_error, _cap_tool_result, _comms_tokens, _is_near_duplicate,
                           _normalise_result, _redact_secrets)
@@ -45,6 +45,20 @@ SKIPPED = {"ok": False, "skipped": True,
            "error": "not run: the person interrupted before this step. Nothing was done."}
 
 
+class TurnOutcome:
+    """Why a turn ended without a reply. Before 2026-12-09 every None meant "the person stopped it", so a
+    final line that only repeated what she had said, or an empty reply, was recorded in history as
+    "[Task was stopped and abandoned by the user]" -- and the next turn believed it."""
+    REPLIED = "replied"
+    SILENT = "silent"          # nothing new to say (the reply repeated a line already spoken)
+    STOPPED = "stopped"        # the person stopped it
+    BUDGET = "budget"          # out of rounds or time: she said what she did and what blocks her
+
+
+NOT_RUN_AFTER_CRASH = {"ok": False, "skipped": True, "error_kind": "stopped",
+                       "error": "not run: the turn failed with an internal error before this step"}
+
+
 @dataclass
 class TurnState:
     text: str = ""
@@ -60,6 +74,7 @@ class TurnState:
     read_aloud: bool = False              # she chose "[read aloud]": the whole reply is spoken
     screen_steps: int = 0                 # on-screen steps she drove herself since the operator last ran
     handed_over_nudged: bool = False
+    outcome: str = ""                     # TurnOutcome: why _run ended (only SILENT matters to handle())
 
     def already_said(self, line: str) -> bool:
         return _normal(line) in self.said_text or _is_near_duplicate(line, self.said)
@@ -260,7 +275,17 @@ class Agent:
 
     def dispatch(self, name: str, args) -> dict:
         """Runs one tool call through the whole pipeline. Public: replayed
-        recordings use it, so every replayed step is judged and performed too."""
+        recordings use it, so every replayed step is judged and performed too.
+        A failed result carries error_kind and retryable (core/errors.py)."""
+        result = self._dispatch(name, args)
+        try:
+            effect = capabilities.effect_of(name, args if isinstance(args, dict) else {})
+        except Exception:
+            from core.effects import Effect
+            effect = Effect.INTERACT
+        return errors.annotate(result, effect)
+
+    def _dispatch(self, name: str, args) -> dict:
         started = time.monotonic()
         tool = registry.get(name)
         if tool is None or tool.fn is None:
@@ -355,7 +380,10 @@ class Agent:
                           "required": list(tool.required)}
         except Exception as e:
             log.exception(f"Tool '{name}' raised during execution, args={args}")
-            result = {"error": f"{name} failed: {e}"}
+            kind = errors.classify(exc=e)
+            result = {"ok": False, "error": f"{name} failed: {type(e).__name__}: {e}", "error_kind": kind.value}
+            if kind == errors.ErrorKind.TOOL_BUG:
+                result["tool_bug"] = True
 
         result = _normalise_result(result)
         if tool.checkpoint:
@@ -436,16 +464,24 @@ class Agent:
         reply, crashed = None, False
         try:
             reply = self._run(should_abort)
-            if reply is None:
+            if reply is None and self.turn.outcome != TurnOutcome.SILENT:
+                self.turn.outcome = TurnOutcome.STOPPED
                 self.messages.append({"role": "assistant", "content": "[Task was stopped and abandoned by the user]"})
+            elif reply is not None and not self.turn.outcome:
+                self.turn.outcome = TurnOutcome.REPLIED
             self._finish_episode(reply)
             self._hand_off(mark_turn, reply)
             return reply
-        except Exception:
-            # Roll back: a stranded user message was once answered by the next,
-            # unrelated turn.
+        except Exception as e:
             crashed = True
-            del self.messages[mark:]
+            if self._acted_this_turn():
+                # Things really happened (a file moved, an app opened): erasing them from history made her
+                # redo them next turn. Keep the record, and END it with an assistant message so the next
+                # turn never answers a stranded request (HANDOFF lesson 6).
+                self._close_record_after_crash(mark, e)
+            else:
+                # Roll back: a stranded user message was once answered by the next, unrelated turn.
+                del self.messages[mark:]
             raise
         finally:
             self._finish_trace(reply, crashed)
@@ -453,6 +489,32 @@ class Agent:
             self.activity = ""
             self._set_activity("idle")
             self._on_state("idle", "")
+
+    def _acted_this_turn(self) -> bool:
+        return any(not (isinstance(r, dict) and r.get("skipped")) for _, _, r in self.turn.results)
+
+    def _close_record_after_crash(self, mark, exc):
+        """Every tool call gets a result (missing ones say they did not run), then one assistant line says
+        the turn failed after these steps. The history stays valid for the next request."""
+        try:
+            answered = {m.get("tool_call_id") for m in self.messages[mark:] if m.get("role") == "tool"}
+            for m in list(self.messages[mark:]):
+                if m.get("role") == "assistant" and m.get("tool_calls"):
+                    for tc in m["tool_calls"]:
+                        if tc["id"] not in answered:
+                            # results follow their call: append right after the batch's last answered result
+                            self.messages.append({"role": "tool", "tool_call_id": tc["id"],
+                                                  "content": json.dumps(NOT_RUN_AFTER_CRASH)})
+                            answered.add(tc["id"])
+            done = [f"{name} ({'ok' if isinstance(r, dict) and r.get('ok') else 'failed'})"
+                    for name, _, r in self.turn.results if not (isinstance(r, dict) and r.get("skipped"))]
+            self.messages.append({"role": "assistant", "content": (
+                f"[the turn failed with an internal error ({type(exc).__name__}) after these actions: "
+                f"{', '.join(done[-12:])}. They really happened; check before repeating any of them.]")})
+            self.messages = _sanitize_messages(self.messages)
+        except Exception:
+            log.exception("Could not keep the record after a crash -- rolling the turn back")
+            del self.messages[mark:]
 
     def _context_now(self):
         """The turn's context plus what must survive history trimming: fresh screen state, game, browser link, and progress."""
@@ -625,8 +687,8 @@ class Agent:
                     "tell the person, in one or two sentences, what you did and what is blocking you.")})
                 # Tools are still offered: some endpoints reject an empty tool list,
                 # and any tool call made now is simply not run.
-                final = llm.call(self.messages, prompt.build(self._context_now()), self.tool_schemas())
-                text = final["content"] or "I got stuck partway through that. Want me to try again?"
+                self.turn.outcome = TurnOutcome.BUDGET
+                text = self._forced_answer(should_abort)
                 self.messages.append({"role": "assistant", "content": text})
                 return self._final(text)
 
@@ -643,6 +705,12 @@ class Agent:
                 elif self._interjection_pending():
                     result = {"ok": False, "skipped": True,
                               "error": "not run: the person said something new while you were working -- re-plan"}
+                elif tc.get("args_error") is not None:
+                    log.warning(f"{tc['name']}: arguments were not valid JSON: {tc['args_error'][:200]!r}")
+                    result = {"ok": False, "args_error": True, "error_kind": errors.ErrorKind.ARGUMENT.value,
+                              "retryable": False,
+                              "error": (f"not run: your arguments for {tc['name']} were not valid JSON "
+                                        f"({tc['args_error'][:200]!r}). Call it again with valid JSON arguments.")}
                 else:
                     result = self.dispatch(tc["name"], tc["args"])
                 self.turn.tools.append((tc["name"], bool(result.get("ok"))))
@@ -653,6 +721,34 @@ class Agent:
                 self._count_screen_step(tc["name"])
             self._stuck_check()
             self._handover_check()
+
+    def _forced_answer(self, should_abort) -> str:
+        """The last model call of a turn that ran out of room. It can be stopped like any other, and if it
+        fails the person still hears an honest summary built from what actually ran -- the tool results
+        must not be thrown away with the turn."""
+        llm.set_abort(lambda: "stop requested" if should_abort() else None)
+        try:
+            final = llm.call(self.messages, prompt.build(self._context_now()), self.tool_schemas())
+            text = "" if final.get("aborted") else (final.get("content") or "")
+        except Exception:
+            log.exception("The forced final answer failed -- summarising from the results instead")
+            text = ""
+        finally:
+            llm.set_abort(None)
+        return text or self._honest_summary()
+
+    def _honest_summary(self) -> str:
+        ok = [n.replace("_", " ") for n, _, r in self.turn.results if isinstance(r, dict) and r.get("ok")]
+        bad = [n.replace("_", " ") for n, _, r in self.turn.results
+               if isinstance(r, dict) and r.get("ok") is False and not r.get("skipped")]
+        if not ok and not bad:
+            return "I got stuck partway through that. Want me to try again?"
+        parts = []
+        if ok:
+            parts.append(f"I got through {len(ok)} step{'s' if len(ok) != 1 else ''} (last: {ok[-1]})")
+        if bad:
+            parts.append(f"{len(bad)} failed (last: {bad[-1]})")
+        return "; ".join(parts) + ", but I could not finish. Want me to keep going?"
 
     def _finish_trace(self, reply, crashed):
         """A failed task keeps its step-by-step replay (core/replay.py)."""
@@ -776,6 +872,7 @@ class Agent:
         reply = clean_reply(content)
         if reply and self.turn.already_said(reply):
             log.info("Final reply repeats what she already said this turn -- not saying it again.")
+            self.turn.outcome = TurnOutcome.SILENT
             return None
         return reply
 
