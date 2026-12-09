@@ -75,6 +75,9 @@ class TurnState:
     screen_steps: int = 0                 # on-screen steps she drove herself since the operator last ran
     handed_over_nudged: bool = False
     outcome: str = ""                     # TurnOutcome: why _run ended (only SILENT matters to handle())
+    plan: object = None                   # core/plan.TaskPlan once she calls update_plan
+    declined: set = field(default_factory=set)         # calls the person said no to (cleared when they speak)
+    started: float = field(default_factory=time.monotonic)
 
     def already_said(self, line: str) -> bool:
         return _normal(line) in self.said_text or _is_near_duplicate(line, self.said)
@@ -85,6 +88,23 @@ class TurnState:
 
 
 _LOGGED_AT = {}
+
+
+def plan_max():
+    from core import plan as plan_mod
+    return plan_mod.MAX_REPLANS
+
+
+def _call_key(name, args):
+    try:
+        return name + json.dumps(args if isinstance(args, dict) else {}, sort_keys=True, default=str)
+    except Exception:
+        return name + repr(args)
+
+
+def _surface_of(name):
+    tool = registry.get(name)
+    return getattr(getattr(tool, "surface", None), "value", "") if tool is not None else ""
 
 
 def _log_once(what, every=300.0):
@@ -140,9 +160,30 @@ class Agent:
         # Eva decides to learn on her own waits for their review.
         registry.bind("operate_computer", self.operate)
         registry.bind("wait_for_person", self._wait_tool)
+        registry.bind("update_plan", self._update_plan)
         registry.bind("save_skill", lambda name, description, instructions: skills.save_skill(
             name, description, instructions, tainted=self.turn.tainted,
             pending=not ASKED_TO_LEARN.search(self.turn.text or "")))
+
+    # ---- her plan for this task (core/plan.py) ------------------------------------------
+    def _update_plan(self, milestones=None, done=None, failed=None, why="", drop=None):
+        from core import plan as plan_mod
+        if self.turn.plan is None:
+            self.turn.plan = plan_mod.TaskPlan(goal=str(self.turn.text or "")[:200])
+        out = self.turn.plan.apply({"milestones": milestones, "done": done, "failed": failed, "why": why,
+                                    "drop": drop}, self.turn.results, _surface_of)
+        if self.card is not None:
+            self.card.plan = self.turn.plan.to_card()
+        return out
+
+    def _earned_rounds(self) -> int:
+        plan = self.turn.plan
+        return plan.earned_rounds() if plan is not None else 0
+
+    def _out_of_time(self) -> bool:
+        """Wall clock, checked only BETWEEN rounds: a running tool (an operate_computer job) is never cut."""
+        limit = float(getattr(config, "TASK_MAX_SECONDS", 0) or 0)
+        return bool(limit) and time.monotonic() - self.turn.started > limit
 
     # ---- operating the computer; waiting for the person (core/operator.py) ----------
     def wait_for_person(self, say, minutes=5):
@@ -288,14 +329,26 @@ class Agent:
     def dispatch(self, name: str, args) -> dict:
         """Runs one tool call through the whole pipeline. Public: replayed
         recordings use it, so every replayed step is judged and performed too.
-        A failed result carries error_kind and retryable (core/errors.py)."""
-        result = self._dispatch(name, args)
+        A failed result carries error_kind and retryable (core/errors.py), and what to do about it
+        (core/recovery.py). A call the person already declined in this task is not asked about again."""
+        key = _call_key(name, args)
+        if key in self.turn.declined:
+            log.info(f"{name}: the person already declined exactly this in this task -- not asking again")
+            return {"ok": False, "denied": True, "error_kind": errors.ErrorKind.DENIED.value, "retryable": False,
+                    "error": "not run: the person already declined exactly this in this task. " + permissions.DENIED_MESSAGE}
         try:
             effect = capabilities.effect_of(name, args if isinstance(args, dict) else {})
         except Exception:
             from core.effects import Effect
             effect = Effect.INTERACT
-        return errors.annotate(result, effect)
+        result = errors.annotate(self._dispatch(name, args), effect)
+        if isinstance(result, dict) and result.get("denied"):
+            self.turn.declined.add(key)
+            return result
+        from core import recovery
+        return recovery.after_failure(name, args, effect, result,
+                                      rerun=lambda: errors.annotate(self._dispatch(name, args), effect),
+                                      wait=llm.abortable_sleep)
 
     def _dispatch(self, name: str, args) -> dict:
         started = time.monotonic()
@@ -554,7 +607,10 @@ class Agent:
                              "(browser_open/browser_act) is for pages they do not need to see.")
         except Exception:
             _log_once("context")
-        if getattr(self, "turn", None) and self.turn.tools:
+        plan = getattr(getattr(self, "turn", None), "plan", None)
+        if plan is not None and plan.milestones:
+            parts.append(plan.render_for_prompt())
+        elif getattr(self, "turn", None) and self.turn.tools:
             steps_desc = []
             for i, (tname, tok) in enumerate(self.turn.tools[-6:], 1):
                 steps_desc.append(f"- Step {i}: {tname} -> {'completed successfully' if tok else 'failed or needs verification'}")
@@ -585,6 +641,8 @@ class Agent:
                 f"[{mode}, said while you were working] {text}\n[system] This changes or corrects what you are "
                 f"doing: take it into account from now on (it may override your plan). Stop only if they asked you to.{constraint}")})
             self.turn.text = f"{self.turn.text}\n{text}"
+        if said:
+            self.turn.declined.clear()           # "ok, go ahead and delete it": their new words decide again
         return bool(said)
 
     def _run(self, should_abort) -> Optional[str]:
@@ -691,12 +749,18 @@ class Agent:
                 self.on_say(line)
 
             rounds += 1
-            if rounds > MAX_TOOL_ROUNDS + 4 * self.turn.stuck_checks:      # a stuck check earns room to recover
-                log.warning(f"Hit MAX_TOOL_ROUNDS ({MAX_TOOL_ROUNDS}) -- forcing a direct answer.")
+            # A stuck check earns room to recover; milestones done WITH EVIDENCE earn room to keep going
+            # (core/plan.py) -- her own claims do not.
+            out_of_rounds = rounds > MAX_TOOL_ROUNDS + 4 * self.turn.stuck_checks + self._earned_rounds()
+            if out_of_rounds or self._out_of_time():
+                log.warning(f"Out of {'rounds' if out_of_rounds else 'time'} ({rounds} rounds, "
+                            f"{time.monotonic() - self.turn.started:.0f} s) -- forcing a direct answer.")
                 self.messages.append(assistant)
+                plan = self.turn.plan
+                where = f" Your plan so far -- {plan.summary()}." if plan is not None and plan.summary() else ""
                 self.messages.append({"role": "user", "content": (
                     "[system] You have used many tool rounds without finishing. Stop calling tools and "
-                    "tell the person, in one or two sentences, what you did and what is blocking you.")})
+                    "tell the person, in one or two sentences, what you did and what is blocking you." + where)})
                 # Tools are still offered: some endpoints reject an empty tool list,
                 # and any tool call made now is simply not run.
                 self.turn.outcome = TurnOutcome.BUDGET
@@ -709,6 +773,7 @@ class Agent:
                  "function": {"name": tc["name"], "arguments": json.dumps(tc["args"])}}
                 for tc in out["tool_calls"]]
             self.messages.append(assistant)
+            replan_notes = []
             for tc in out["tool_calls"]:
                 # Every tool call must get a result message, or the history is
                 # invalid for the next request; skipped ones say so.
@@ -725,13 +790,22 @@ class Agent:
                                         f"({tc['args_error'][:200]!r}). Call it again with valid JSON arguments.")}
                 else:
                     result = self.dispatch(tc["name"], tc["args"])
-                self.turn.tools.append((tc["name"], bool(result.get("ok"))))
-                self.turn.results.append((tc["name"], capabilities.effect_of(tc["name"], tc["args"]), result))
                 self.messages.append({"role": "tool", "tool_call_id": tc["id"],
                                       "content": json.dumps(result, default=str)})
+                if tc["name"] == "update_plan":
+                    continue                     # bookkeeping, not a step: never evidence, never a "look"
+                effect = capabilities.effect_of(tc["name"], tc["args"])
+                self.turn.tools.append((tc["name"], bool(result.get("ok"))))
+                self.turn.results.append((tc["name"], effect, result))
+                if self.turn.plan is not None:
+                    note = self.turn.plan.note_result(tc["name"], effect, result, len(self.turn.results))
+                    if note:
+                        replan_notes.append(note)
                 self._note_progress(tc["name"], tc["args"], result)
                 self._count_screen_step(tc["name"])
-            self._stuck_check()
+            stuck = self._stuck_check()
+            if replan_notes and not stuck:       # a stuck check already says it; one note, not two
+                self.messages.append({"role": "user", "content": replan_notes[-1]})
             self._handover_check()
 
     def _forced_answer(self, should_abort) -> str:
@@ -858,7 +932,7 @@ class Agent:
         the WHOLE screen -- something is usually in the way (a dialog, a cookie or sign-in
         banner, a different page, the wrong field focused) -- before acting again."""
         if len(self.turn.stalled) < self.STUCK_AFTER or self.turn.stuck_checks >= 2:
-            return
+            return False
         steps = "; ".join(self.turn.stalled[-self.STUCK_AFTER:])
         self.turn.stalled = []
         self.turn.stuck_checks += 1
@@ -878,7 +952,12 @@ class Agent:
                "what is on screen, is anything covering or blocking?).\n")
             + "Now: say in one short line what is blocking you, then take the step that removes it (close or "
             "answer the dialog, go back to the right page, click into the right field), and only then continue. "
-            "If you cannot tell, ask the person one short question.")})
+            "If you cannot tell, ask the person one short question."
+            + (" Then revise your plan (update_plan) if the route has to change." if self.turn.plan is not None
+               and self.turn.plan.replans < plan_max() else ""))})
+        if self.turn.plan is not None:
+            self.turn.plan.replans += 1          # the stuck check IS the re-plan; it counts against the cap
+        return True
 
     def _final(self, content) -> Optional[str]:
         reply = clean_reply(content)

@@ -31,7 +31,7 @@ BOUND_AT_STARTUP = {
     "delegate", "helpers_status", "cancel_helper", "play_animation", "stop_animation",
     "walk_to_screen", "go_home", "sit_on_window", "sit_down", "stand_up", "run_recording",
     "remember", "recall", "forget", "forget_all", "save_skill", "open_settings",
-    "restart_as_administrator", "operate_computer", "wait_for_person", "use_tools",
+    "restart_as_administrator", "operate_computer", "wait_for_person", "use_tools", "update_plan",
 }
 
 

@@ -206,6 +206,7 @@ FEELINGS = True             # her energy and mood shape her body; replies may st
 SMOOTH_MOTION = True        # her walk follows the clock (eased), 60 fps while moving; False = the old fixed steps
 ONSCREEN_HANDOFF = 6        # after this many screen steps of her own in one task, hand it to operate_computer; 0 = off
 CHECK_BEFORE_DONE = True    # after on-screen steps, one fresh look at the result before she says "done"
+TASK_MAX_SECONDS = 900      # one task's wall clock, checked only between rounds (never mid-tool); 0 = no limit
 # Requests per minute per provider, shared by every model call (text, vision, browser agent). NVIDIA's
 # free tier allows about 40 a minute per key across all models (observed, not published); 0 = no pacing.
 PROVIDER_RPM = {"nvidia": 30, "openrouter": 15, "groq": 20}     # 36 was too close: a fast model met 429s at ~35 a minute (2026-10-28)
