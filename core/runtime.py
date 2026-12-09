@@ -442,7 +442,12 @@ class Runtime:
                     if meta and self._on_task_result:
                         tools = list(getattr(self.agent.turn, "tools", []) or [])
                         all_failed = bool(tools) and not any(ok for _, ok in tools)
-                        self._report(meta, not all_failed, "every step failed" if all_failed else "")
+                        failed = sum(1 for _, ok in tools if not ok)
+                        # A partly failed run is still reported as ran, but says what failed (it used to say
+                        # nothing unless EVERY step failed).
+                        detail = ("every step failed" if all_failed else
+                                  f"{failed} of {len(tools)} steps failed" if failed else "")
+                        self._report(meta, not all_failed, detail)
                     shown = reply
                     if reply and mode != "observation":
                         reply, shown = self.longform.shape_ex(

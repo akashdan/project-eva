@@ -84,6 +84,18 @@ class TurnState:
         self.said_text.add(_normal(line))
 
 
+_LOGGED_AT = {}
+
+
+def _log_once(what, every=300.0):
+    """An optional part of the context failed: logged with its traceback, at most every few minutes (it
+    runs every model call). It used to be `except: pass`, so a broken part vanished without a trace."""
+    now = time.monotonic()
+    if now - _LOGGED_AT.get(what, -every) >= every:
+        _LOGGED_AT[what] = now
+        log.exception(f"Could not add {what} to the context")
+
+
 def _normal(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", (text or "").lower()))
 
@@ -524,14 +536,14 @@ class Agent:
             if extra:
                 parts.append(extra)
         except Exception:
-            pass
+            _log_once("context")
         try:
             import game_play
             block = game_play.prompt_block()
             if block:
                 parts.append(block)
         except Exception:
-            pass
+            _log_once("context")
         try:
             import browser_link
             live = browser_link.status()["browsers"]
@@ -541,7 +553,7 @@ class Agent:
                              "page_type and page_go -- exact elements, their session. Your own automation browser "
                              "(browser_open/browser_act) is for pages they do not need to see.")
         except Exception:
-            pass
+            _log_once("context")
         if getattr(self, "turn", None) and self.turn.tools:
             steps_desc = []
             for i, (tname, tok) in enumerate(self.turn.tools[-6:], 1):
@@ -554,17 +566,17 @@ class Agent:
         try:
             said = self._take_interjections() or []
         except Exception:
+            _log_once("interjections")
             said = []
         for text, mode in said:
             log.info(f"Folded into the running task: {text!r}")
-            tl = text.lower()
-            is_stop = any(w in tl for w in ("stop", "cancel", "halt", "forget it", "never mind", "drop it", "abort"))
-            is_neg = any(w in tl for w in ("don't", "do not", "never", "not ", "wrong", "avoid"))
-            if is_stop:
+            from core import interject
+            said_kind = interject.kind(text)
+            if said_kind == "stop":
                 constraint = ("\n[system] TASK CANCELLATION: The person explicitly told you to STOP / CANCEL what you are doing! "
                               "Drop the previous task immediately, do not perform further research or tools on it, do not keep it pending, "
                               "and focus strictly and only on what they ask now.")
-            elif is_neg:
+            elif said_kind == "negative":
                 constraint = ("\n[system] CRITICAL NEGATIVE CONSTRAINT: The person explicitly told you to avoid this! "
                               "You MUST strictly follow this and NEVER perform or repeat the forbidden action.")
             else:

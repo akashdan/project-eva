@@ -34,6 +34,7 @@ from logger import get_logger
 log = get_logger(__name__)
 
 MAX_STEPS = 25
+MAX_UNREADABLE = 3              # unreadable replies in a row before the job ends
 MAX_MARKS = 70
 SETTLE_SECONDS = 0.7
 NO_CHANGE_LIMIT = 3
@@ -317,7 +318,7 @@ class Operator:
         self._warned_loop = False
         self._zoom = None                      # the area the next look shows, after a zoom
         self.plan = plan                       # plan(prompt, hard) -> raw JSON text; None = one model does all
-        self.ledger = {"plan": [], "facts": [], "check": ""}
+        self.ledger = {"facts": [], "check": ""}
         self._last_see = ""
         self._board = []
         self._seen_board = []                  # a word game board as the eyes read its colours
@@ -326,6 +327,7 @@ class Operator:
         goal = " ".join(str(goal or "").split())
         history, notes, steps = [], [], []
         unchanged, last_key, repeats = 0, None, 0
+        unreadable = 0
         obs = self.observe()
         for step in range(1, self.max_steps + 1):
             if self.should_stop():
@@ -348,9 +350,15 @@ class Operator:
                                      notes)
             act = parse_action(raw)
             if act is None:
+                unreadable += 1
+                log.info(f"Operator: unreadable reply {unreadable} in a row {str(raw)[:160]!r}")
+                if unreadable >= MAX_UNREADABLE:
+                    # Each look is a slow vision call: unreadable replies once used up all MAX_STEPS of them.
+                    return self._end(False, f"the vision model's replies could not be read {unreadable} times "
+                                            "in a row", steps, history, notes)
                 history.append("(my reply could not be read; answer with the JSON object only)")
-                log.info(f"Operator: unreadable reply {str(raw)[:160]!r}")
                 continue
+            unreadable = 0
             kind = act["action"]
             if kind == "click" and str(act.get("text") or "").strip():
                 # 22:01 on the PC: "click" with text='Kolkata' four times on a field that was ready for
@@ -481,9 +489,9 @@ class Operator:
         if self._typed:
             parts.append(wordplay.pending_note(self._typed))
         if notes:
+            from core import interject
             for n in notes:
-                nl = n.lower()
-                if any(w in nl for w in ("don't", "do not", "stop", "never", "not on", "avoid", "wrong")):
+                if interject.kind(n):
                     parts.append(f"USER NEGATIVE CONSTRAINT (MANDATORY): '{n}'. Never perform or repeat this forbidden action!")
         last = history[-1] if history else ""
         stuck = bool(last) and any(k in last for k in ("did NOT change", "FAILED", "WARNING", "does not fit"))
@@ -558,7 +566,10 @@ class Operator:
                 args["window_handle"] = window
             r = self.dispatch("type_text", args)
             if act.get("enter") and (r.get("ok") or not r.get("error")):
-                self.dispatch("send_hotkey", {"keys": "enter", **({"window_handle": window} if window else {})})
+                r2 = self.dispatch("send_hotkey", {"keys": "enter", **({"window_handle": window} if window else {})})
+                if isinstance(r2, dict) and r2.get("ok") is False:     # typed, but Enter did not go through
+                    r = {**r, "ok": False, "error": f"typed the text, but Enter failed: {r2.get('error') or 'refused'}",
+                         **({"denied": True} if r2.get("denied") else {})}
             shown = text if len(text) <= 40 else text[:37] + "..."
             return f"type {shown!r}" + (f" into {label}" if label else "") + (" and Enter" if act.get("enter") else ""), r
         if kind == "key":
@@ -653,8 +664,6 @@ class Operator:
         log.info(f"Operator {'finished' if ok else 'stopped'} after {len(steps)} actions: {said[:160]}")
         out = {"ok": ok, ("result" if ok else "error"): said, "actions": len(steps), "steps": history[-12:],
                "verified": ok}
-        if self.ledger.get("plan"):
-            out["plan"] = self.ledger["plan"]
         if self.ledger.get("facts"):
             out["facts"] = self.ledger["facts"]
         if notes:
