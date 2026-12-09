@@ -40,3 +40,21 @@ def _stub_third_party():
 
 
 _stub_third_party()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def scripted(monkeypatch):
+    """Whole-turn harness: scripted(rounds..., tools={...}) -> (agent, said, calls)."""
+    from tests.unit import agent_harness as h
+    from core import llm
+
+    def make(*rounds, tools=None, approve=lambda req: "once"):
+        call, calls = h.script(*rounds)
+        monkeypatch.setattr(llm, "call", call)
+        eva, said = h.make_agent(tools or {}, approve=approve)
+        return eva, said, calls
+    yield make
+    h.restore()
