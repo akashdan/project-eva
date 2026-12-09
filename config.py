@@ -303,6 +303,12 @@ EMBODIMENT_STATUS_DELAY = 0.5
 # web/avatar_3d.html, or set this False to fall back to the classic clips.
 PROCEDURAL_GESTURES = True
 
+# A living body (web/avatar_3d.html, "a living body"; core/inner_state.py): her posture, gesture size and
+# pace, reactions and glances come from a continuous inner state that what happens moves (a step failed,
+# a task finished, she is thinking for a while). Off by default until it has been looked at on the PC:
+# tray > Settings > Look and movement > "Living body (reacts to how things go)".
+EVA_EXPRESSIVE = False
+
 # --- Back-end tools ----------------------------------------------------------
 WRITE_FILE_MAX_BYTES = 1_000_000
 RUN_COMMAND_TIMEOUT = 30          # seconds; hard ceiling 120

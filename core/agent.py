@@ -141,6 +141,7 @@ class Agent:
         self.card = None
         self._should_abort = None
         self.tool_observers = []          # fn(name, args, result) after every finished call (predictive.py)
+        self.tool_starters = []           # fn(name, args) as a call is about to run (the body's anticipation)
         self.screen_reader = None         # () -> what is on screen now, in words (main.py); for STUCK CHECK
         self._take_interjections = lambda: []
         self._interjection_pending = lambda: False
@@ -417,6 +418,11 @@ class Agent:
         self._on_state("working", self.activity)
 
         pending_undo = checkpoints.prepare(name, args) if tool.checkpoint else None
+        for starting in list(self.tool_starters):
+            try:
+                starting(name, args)
+            except Exception:
+                log.exception("A tool-start hook failed")
 
         def execute():
             if tool.deadline:

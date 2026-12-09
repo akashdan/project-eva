@@ -1317,5 +1317,150 @@ check('EVA_EXPRESSIVE off: every bone exactly as before the expressive layer (go
   assert(got.hash === want.hash, 'a bone moved differently somewhere (hash)');
 });
 
+// ---- EVA_EXPRESSIVE on: a body driven by her inner state ----------------------------------------------
+function expressive(seed = 4242) {
+  const w = world(seed);
+  w.ctx.window.EVA_PRESENCE = true; w.ctx.window.EVA_EXPRESSIVE = true;
+  w.api.setWorld(worldPayload());
+  const s = stepper(w);
+  const inner = () => w.ctx.window.getInner();
+  return { w, s, inner, appraise: (ev) => w.ctx.window.appraise(ev), run: (n, dt) => { for (let i = 0; i < n; i++) s.step(dt); } };
+}
+
+check('expressive: appraisals move her inner state the right way, and it settles back', () => {
+  const x = expressive();
+  const a0 = x.inner();
+  assert(x.appraise({ kind: 'tool_result', ok: false, severity: 0.8 }), 'appraise refused');
+  const a1 = x.inner();
+  assert(a1.v < a0.v && a1.a > a0.a && a1.c < a0.c, 'a setback must lower mood and confidence and raise arousal');
+  x.appraise({ kind: 'tool_result', ok: true, verified: true });
+  assert(x.inner().v > a1.v && x.inner().c > a1.c, 'a verified success lifts her');
+  x.run(30 * 60);                                                    // a minute later
+  const a2 = x.inner();
+  assert(Math.abs(a2.a - 0.45) < 0.02 && Math.abs(a2.c - 0.7) < 0.03, `did not settle: a=${a2.a} c=${a2.c}`);
+  assert(x.appraise({ kind: 'nonsense' }) === false, 'unknown events are refused');
+  x.w.ctx.window.EVA_EXPRESSIVE = false;
+  assert(x.appraise({ kind: 'heard' }) === false, 'with the flag off appraise does nothing');
+});
+
+check('expressive: the session mood drifts with how things went, and stays bounded', () => {
+  const x = expressive();
+  for (let i = 0; i < 40; i++) x.appraise({ kind: 'task_end', status: 'done', size: 8 });
+  assert(x.inner().mood > 0.2 && x.inner().mood <= 0.25, `mood ${x.inner().mood}`);
+  for (let i = 0; i < 80; i++) x.appraise({ kind: 'task_end', status: 'failed' });
+  assert(x.inner().mood >= -0.25 && x.inner().mood < -0.2, `mood ${x.inner().mood}`);
+});
+
+check('expressive: posture follows the inner state (open when well, tilted when unsure)', () => {
+  const pose = (events) => {
+    const x = expressive(99);
+    events.forEach(e => x.appraise(e));
+    x.run(45);
+    return snapshot(x.w.bones);
+  };
+  const good = pose([{ kind: 'felt', energy: 0.8, mood: 0.9 }, { kind: 'felt', energy: 0.8, mood: 0.9 }]);
+  const bad = pose([{ kind: 'felt', energy: 0.8, mood: -0.8 }, { kind: 'felt', energy: 0.8, mood: -0.8 }]);
+  // the left arm hangs at +Z; open arms come away from the body (smaller Z)
+  assert(good['leftUpperArm.z'] !== bad['leftUpperArm.z'], 'mood did not reach the arms');
+  const sure = pose([]);
+  const unsure = pose([{ kind: 'stuck' }, { kind: 'stuck' }, { kind: 'tool_result', ok: false, severity: 1 }]);
+  assert(Math.abs(unsure['head.z'] - sure['head.z']) > 0.03, 'low confidence must show as a head tilt');
+});
+
+function storm(flag, fps, gestures) {
+  const x = expressive(7 + fps), dt = 1 / fps;
+  x.w.ctx.window.EVA_EXPRESSIVE = flag;
+  const kinds = ['heard', 'thinking', 'tool_start', 'tool_result', 'stuck', 'task_end', 'praise', 'felt'];
+  let prev = snapshot(x.w.bones), worst = 0;
+  const gs = Object.keys(x.w.api.PROC);
+  for (let i = 0; i < fps * 20; i++) {
+    if (flag && i % Math.max(1, Math.round(fps / 3)) === 0) {
+      const k = kinds[(i * 7) % kinds.length];
+      x.appraise({ kind: k, ok: i % 2 === 0, severity: (i % 10) / 10, size: i % 9, status: i % 3 ? 'done' : 'failed',
+                   side: i % 2 ? 1 : -1, energy: (i % 5) / 5, mood: ((i % 7) - 3) / 3 });
+    }
+    if (gestures && i % fps === 0) x.w.api.play(gs[i % gs.length]);
+    if (i % (fps * 2) === 1) x.w.api.emote(['oops', 'delight', 'curious', 'proud'][i % 4], 0.9);
+    x.s.step(dt);
+    const s = snapshot(x.w.bones);
+    for (const k in s) assert(Math.abs(s[k]) < 3.0, `${fps} fps: ${k}=${s[k]} out of range`);
+    // in "per 30 fps frame" units; the first second only settles from the stub bones' zero pose
+    if (i > fps) worst = Math.max(worst, maxStep(prev, s) / (dt * 30));
+    prev = s;
+  }
+  return worst;
+}
+
+check('expressive: a storm of appraisals never snaps a joint, at 15, 30 and 60 fps', () => {
+  for (const fps of [15, 30, 60]) {
+    const worst = storm(true, fps, false);
+    assert(worst < MAX_PER_FRAME, `${fps} fps: a joint moved ${worst.toFixed(3)} rad per 30 fps frame`);
+  }
+});
+
+check('expressive: gestures cut short every second are much smoother than before (fade + arm springs)', () => {
+  for (const fps of [15, 30, 60]) {
+    const before = storm(false, fps, true), now = storm(true, fps, true);
+    assert(now < before * 0.5, `${fps} fps: ${now.toFixed(3)} rad/frame with the layer vs ${before.toFixed(3)} without`);
+  }
+});
+
+check('expressive: an interrupted gesture fades out instead of snapping the arms', () => {
+  const measure = (flag) => {
+    const w = world(31);
+    w.ctx.window.EVA_PRESENCE = true; w.ctx.window.EVA_EXPRESSIVE = flag;
+    const s = stepper(w);
+    const gs = Object.keys(w.api.PROC);
+    const big = gs.reduce((best, g) => best || (/wave|cheer|point|shrug/.test(g) ? g : null), null) || gs[0];
+    w.api.play(big); for (let i = 0; i < 18; i++) s.step();
+    let prev = snapshot(w.bones), worst = 0;
+    w.api.play(gs.find(g => g !== big));
+    for (let i = 0; i < 20; i++) { s.step(); const n = snapshot(w.bones); worst = Math.max(worst, maxStep(prev, n)); prev = n; }
+    return worst;
+  };
+  const on = measure(true);
+  assert(on < MAX_PER_FRAME, `interrupting a gesture moved a joint ${on.toFixed(3)} rad in one frame`);
+});
+
+check('expressive: no two runs of a gesture are the same, and size follows her arousal', () => {
+  const x = expressive(5);
+  const g = Object.keys(x.w.api.PROC)[0];
+  x.appraise({ kind: 'felt', energy: 0.05, mood: 0 }); x.appraise({ kind: 'felt', energy: 0.05, mood: 0 });
+  x.w.api.play(g); const low = Object.assign({}, x.w.api.gesture());
+  x.run(120);
+  x.w.api.play(g); const low2 = Object.assign({}, x.w.api.gesture());
+  x.run(120);
+  for (let i = 0; i < 4; i++) x.appraise({ kind: 'felt', energy: 1, mood: 0.5 });
+  x.w.api.play(g); const high = Object.assign({}, x.w.api.gesture());
+  assert(low.k !== low2.k || low.dur !== low2.dur, 'the same gesture was replayed identically');
+  assert(high.k > low.k && high.dur < low.dur, `arousal must make it bigger and quicker (${low.k}/${low.dur} -> ${high.k}/${high.dur})`);
+});
+
+check('expressive: an asked-for clip damps reactions; she glances where she is about to act; long thinking shows', () => {
+  const x = expressive(11);
+  x.w.ctx.vrmGestureActive = true; x.w.api.emote('delight', 0.8); const damped = x.w.api.affect().react.k;
+  x.w.ctx.vrmGestureActive = false; x.w.api.affect().react = null; x.w.api.emote('delight', 0.8);
+  const free = x.w.api.affect().react.k;
+  assert(damped < free * 0.6, `a reaction during a requested clip must be smaller (${damped} vs ${free})`);
+  x.appraise({ kind: 'tool_start', effect: 'INTERACT', side: 1 });
+  assert(x.w.api.presence.glance && x.w.api.presence.glance.yaw > 10, 'no anticipatory glance toward the target');
+  const before = snapshot(x.w.bones);
+  x.appraise({ kind: 'thinking' }); x.run(30 * 8);
+  const after = snapshot(x.w.bones);
+  const arm = Math.max(Math.abs(after['rightUpperArm.x'] - before['rightUpperArm.x']),
+                       Math.abs(after['leftUpperArm.x'] - before['leftUpperArm.x']));
+  assert(arm > 0.15, `after 8 s of thinking a hand should come to her chin (${arm.toFixed(3)})`);
+  x.appraise({ kind: 'heard' }); x.run(60);
+  assert(x.inner().hand < 0.1, 'the thinking pose ends when she is spoken to');
+});
+
+check('expressive: the whole golden scenario stays bounded and smooth with the flag on', () => {
+  const frames = expressiveScenario(true);
+  for (let i = 1; i < frames.length; i++) {
+    const d = maxStep(frames[i - 1], frames[i]);
+    assert(d < MAX_PER_FRAME * 1.25, `frame ${i}: a joint moved ${d.toFixed(3)} rad`);
+  }
+});
+
 console.log(failures ? `\n${failures} motion check(s) FAILED` : '\nall motion checks passed');
 process.exit(failures ? 1 : 0);

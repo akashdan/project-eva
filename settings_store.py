@@ -34,6 +34,8 @@ SETTINGS = [
     _s("EMBODIMENT_MODE", "Acting out her work", "choice", "Look and movement", live=False,
        choices=["full", "brisk", "off"], help="full: walks, reaches and reacts; brisk: reacts only to problems"),
     _s("PROCEDURAL_GESTURES", "Hand gestures", "bool", "Look and movement"),
+    _s("EVA_EXPRESSIVE", "Living body (reacts to how things go)", "bool", "Look and movement",
+       help="posture, gesture size and pace, reactions and glances follow how her work is going; experimental"),
     _s("IDLE_LIFE", "Her own life when left alone", "bool", "Look and movement",
        help="sits on windows, looks around, dozes"),
     _s("PRESENCE", "Eye contact and small movements", "bool", "Look and movement",

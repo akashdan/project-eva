@@ -24,6 +24,8 @@ def install(ctx):
             if kind == "thinking" and not state["busy"]:
                 state["busy"] = True
                 feeling.spoken_to()                 # the person asked: eager to start
+            if kind == "thinking" and getattr(ctx, "appraise", None) is not None:
+                ctx.appraise({"kind": "thinking"})  # how long she thinks shows in her body
             elif kind == "working":
                 feeling.working()
             elif kind == "idle":

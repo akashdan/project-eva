@@ -908,6 +908,8 @@ class AvatarWidget(QWidget):
         self.view.page().runJavaScript(body_life.page_flags_js(config))
         dance = "true" if getattr(config, "EVA_MUSIC_DANCE", True) else "false"
         self.view.page().runJavaScript(f"window.EVA_MUSIC_DANCE = {dance};")
+        expressive = "true" if getattr(config, "EVA_EXPRESSIVE", False) else "false"
+        self.view.page().runJavaScript(f"window.EVA_EXPRESSIVE = {expressive};")
         self._speaking_sent = None            # a reloaded page has forgotten it
         self._activity_sent = None
         if hasattr(self, "_body"):
@@ -1032,6 +1034,11 @@ class AvatarWidget(QWidget):
         """A generated reaction (varies every time); see EMOTES."""
         if name in self.EMOTES:
             self.view.page().runJavaScript(f"if (window.emote) emote('{name}', {float(size):.2f});")
+
+    def appraise(self, event: dict):
+        """What happened, for her inner state (core/inner_state.py); the page decides how she moves."""
+        if event:
+            self.view.page().runJavaScript(f"if (window.appraise) appraise({_json.dumps(event)});")
 
     def set_expression(self, name: str, weight: float = 1.0):
         """name is one of the model's real morph targets: Angry, Surprised,

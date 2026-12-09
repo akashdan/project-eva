@@ -1522,42 +1522,38 @@ function talkStep(o, t, dt, now) {
 }
 
 window.setAffect = function (energy, mood, holdS) {
+  // EVA_EXPRESSIVE: a feeling from Python is one more event for her inner state, not a direct override
+  // (so the feeling and the appraisals are never counted twice).
+  if (window.EVA_EXPRESSIVE && typeof window.appraise === 'function') {
+    return window.appraise({ kind: 'felt', energy: +energy || 0, mood: +mood || 0 });
+  }
   affect.te = Math.max(0, Math.min(1, +energy || 0));
   affect.tv = Math.max(-1, Math.min(1, +mood || 0));
   affect.until = performance.now() / 1000 + Math.max(1, +holdS || 10);
 };
 function rnd(a, b) { return a + Math.random() * (b - a); }
 window.emote = function (name, size) {
-  const k = Math.max(0.1, Math.min(1, +size || 0.6));
+  let k = Math.max(0.1, Math.min(1, +size || 0.6));
   const known = ['eager', 'delight', 'oops', 'curious', 'proud', 'jolt', 'bow', 'gasp', 'victory', 'confident', 'wave', 'startle'];
   if (!known.includes(name)) return false;
+  if (window.EVA_EXPRESSIVE) {
+    k = expressiveSize(k);
+    // one reaction at a time: a new one replaces a running one only if it is at least as strong
+    const cur = affect.react;
+    if (cur && performance.now() / 1000 - cur.start < cur.dur * 0.6 && k < cur.k) return false;
+    if (cur) affect.reactFading = { r: cur, at: performance.now() / 1000 };
+  }
   affect.react = { name, k, start: performance.now() / 1000, dur: rnd(0.9, 1.4) * (name === 'oops' || name === 'bow' ? 1.3 : 1),
                    side: Math.random() < 0.5 ? -1 : 1, a: rnd(0.8, 1.2), b: rnd(0.8, 1.2), f: rnd(0.85, 1.2) };
   return true;
 };
-function affectStep(o, frame, t, dt, idleLike, now) {
-  if (now > affect.until) { affect.te = AFFECT_BASE.e; affect.tv = AFFECT_BASE.v; }
-  affect.e += (affect.te - affect.e) * Math.min(1, dt * 1.4);
-  affect.v += (affect.tv - affect.v) * Math.min(1, dt * 1.4);
-  const e = affect.e, v = affect.v, still = idleLike ? 1 : 0.4;
-  if (idleLike) { try { talkStep(o, t, dt, now); } catch (err) { /* talking gestures are decoration */ } }
-  // posture: bright = upright, chin up; low = a slight slump, head down
-  o.spineX += (-0.04 * Math.max(0, v) + 0.07 * Math.max(0, -v)) * still;
-  o.chestX += -0.03 * Math.max(0, v) * still;
-  o.headX += (-0.06 * Math.max(0, v) + 0.20 * Math.max(0, -v)) * still;
-  // excited: a light bounce on her toes, faster the more energy
-  if (idleLike && e > 0.62) {
-    const amt = (e - 0.62) / 0.38;
-    frame.hipShift = (frame.hipShift || 0);
-    o.hipY = (o.hipY || 0) + 0.012 * amt * Math.abs(Math.sin(t * Math.PI * (1.3 + 1.2 * e)));
-  }
-  // a reaction, if one is running: an envelope rises and falls; every number was varied at its start
-  const r = affect.react;
-  if (r) {
+// One reaction's offsets at time now, scaled by mul. Returns true when it has finished.
+function _applyReact(o, r, now, mul) {
+  {
     const p = (now - r.start) / r.dur;
-    if (p >= 1) affect.react = null;
+    if (p >= 1) return true;
     else {
-      const env = Math.sin(p * Math.PI) * r.k, osc = Math.sin(p * Math.PI * 2 * r.f);
+      const env = Math.sin(p * Math.PI) * r.k * mul, osc = Math.sin(p * Math.PI * 2 * r.f);
       if (r.name === 'eager') {          // lean in, hands come together, a quick double nod
         o.spineX += 0.12 * env * r.a; o.headX += 0.14 * Math.sin(p * Math.PI * 4) * env * r.b;
         o.luaX += 0.55 * env; o.ruaX += 0.55 * env; o.luaY -= 0.45 * env * r.a; o.ruaY += 0.45 * env * r.a;
@@ -1601,6 +1597,145 @@ function affectStep(o, frame, t, dt, idleLike, now) {
         o.headX -= 0.08 * env; o.luaZ += 0.15 * env; o.ruaZ -= 0.15 * env;
       }
     }
+  }
+  return false;
+}
+function affectStep(o, frame, t, dt, idleLike, now) {
+  if (now > affect.until) { affect.te = AFFECT_BASE.e; affect.tv = AFFECT_BASE.v; }
+  affect.e += (affect.te - affect.e) * Math.min(1, dt * 1.4);
+  affect.v += (affect.tv - affect.v) * Math.min(1, dt * 1.4);
+  const e = affect.e, v = affect.v, still = idleLike ? 1 : 0.4;
+  if (idleLike) { try { talkStep(o, t, dt, now); } catch (err) { /* talking gestures are decoration */ } }
+  // posture: bright = upright, chin up; low = a slight slump, head down
+  o.spineX += (-0.04 * Math.max(0, v) + 0.07 * Math.max(0, -v)) * still;
+  o.chestX += -0.03 * Math.max(0, v) * still;
+  o.headX += (-0.06 * Math.max(0, v) + 0.20 * Math.max(0, -v)) * still;
+  // excited: a light bounce on her toes, faster the more energy
+  if (idleLike && e > 0.62) {
+    const amt = (e - 0.62) / 0.38;
+    frame.hipShift = (frame.hipShift || 0);
+    o.hipY = (o.hipY || 0) + 0.012 * amt * Math.abs(Math.sin(t * Math.PI * (1.3 + 1.2 * e)));
+  }
+  // a reaction, if one is running: an envelope rises and falls; every number was varied at its start.
+  // EVA_EXPRESSIVE: one that was replaced fades out over a quarter second instead of vanishing.
+  if (window.EVA_EXPRESSIVE && affect.reactFading) {
+    const fk = 1 - smooth((now - affect.reactFading.at) / 0.25);
+    if (fk <= 0) affect.reactFading = null;
+    else if (_applyReact(o, affect.reactFading.r, now, fk)) affect.reactFading = null;
+  }
+  if (affect.react && _applyReact(o, affect.react, now, 1)) affect.react = null;
+  if (window.EVA_EXPRESSIVE) { try { innerStep(o, frame, t, dt, idleLike, now); } catch (e) { /* decoration */ } }
+}
+
+// ---- a living body: her inner state, appraised from what happens (EVA_EXPRESSIVE, 2026-12-09) ----------
+// "Instead of a fixed set of actions, make her movement reactive and dynamic -- a digital being, not a fixed
+// animated character." The feeling above is two numbers held for a while and then reset; reactions are picked
+// from a list. Here she has a continuous inner state that EVENTS move (Python sends what happened, never
+// poses), that decays at its own pace per dimension, and that drives her posture every frame:
+//   arousal (a)     how activated: tempo, breathing, gesture size
+//   valence (v)     how it is going: upright and open vs. slumped and closed
+//   confidence (c)  how sure: a slow uncertainty tilt (with hysteresis, so it does not flicker)
+//   effort (ef)     how hard she is working: leaning into the work, a fidget as a step drags on
+//   mood            a slow baseline that drifts over the session with how things went
+// Events: heard, thinking, tool_start (she glances toward where she is about to act: anticipation),
+// tool_result, replan/stuck, task_end, praise, felt (Feeling's energy/mood). Everything is gated on
+// window.EVA_EXPRESSIVE; with it off none of this runs and the body is exactly as before (motion_test golden).
+window.EVA_EXPRESSIVE = false;              // Python sets this from config.EVA_EXPRESSIVE
+const INNER_BASE = { a: 0.45, c: 0.7 };
+const INNER_TAU = { a: 6, v: 9, c: 12, ef: 3, mood: 600 };   // seconds: how fast each returns to its baseline
+const inner = { a: 0.45, v: 0.35, c: 0.7, ef: 0, mood: 0, thinkingSince: 0, toolSince: 0, unsure: false,
+                tilt: 0, tiltSide: 1, thinkSide: 1, hand: 0, lastEvent: 0 };
+const _clampI = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+function expressiveSize(k) {
+  // livelier when she is activated, smaller while an asked-for gesture or clip is playing (it has priority)
+  const busy = (typeof vrmGestureActive !== 'undefined' && vrmGestureActive) ? 0.5 : 1;
+  return _clampI(k * (0.75 + 0.5 * inner.a) * busy, 0.1, 1);
+}
+function _react(name, k) { if (typeof window.emote === 'function') window.emote(name, k); }
+function _anticipate(ev, now) {
+  // a glance toward where she is about to act, through the attention system's own glance (one owner of the gaze)
+  if (typeof presence === 'undefined' || presence.focus) return;
+  let side = +ev.side || 0;
+  const w = (typeof world !== 'undefined' && world) ? world : null;
+  if (!side && ev.x != null && w && Array.isArray(w.eva)) side = (+ev.x < (w.eva[0] + w.eva[2]) / 2) ? -1 : 1;
+  if (!side) return;
+  presence.glance = { yaw: side * (18 + 8 * inner.a), pitch: -5, until: now + 0.6 + 0.5 * inner.ef };
+}
+window.appraise = function (ev) {
+  if (!window.EVA_EXPRESSIVE || !ev) return false;
+  const now = performance.now() / 1000, kind = String(ev.kind || '');
+  const sev = _clampI(ev.severity == null ? 0.5 : +ev.severity, 0, 1);
+  if (kind === 'heard') { inner.a += 0.12; inner.thinkingSince = 0; }
+  else if (kind === 'thinking') { if (!inner.thinkingSince) { inner.thinkingSince = now; inner.thinkSide = Math.random() < 0.5 ? -1 : 1; } inner.ef += 0.1; }
+  else if (kind === 'tool_start') {
+    inner.thinkingSince = 0; inner.toolSince = now; inner.ef += 0.25; inner.a += 0.04; _anticipate(ev, now);
+  } else if (kind === 'tool_result') {
+    inner.toolSince = 0;
+    if (ev.ok) { inner.v += ev.verified ? 0.08 : 0.04; inner.c += ev.verified ? 0.08 : 0.04; }
+    else {
+      inner.v -= 0.14 * sev; inner.c -= 0.18 * sev; inner.a += 0.1 * sev;
+      if (sev >= 0.55) _react('oops', 0.2 + 0.45 * sev);       // a small flinch only for a real setback
+    }
+  } else if (kind === 'replan' || kind === 'stuck') { inner.c -= 0.2; inner.a += 0.08; _react('curious', 0.45); }
+  else if (kind === 'task_end') {
+    const size = _clampI((+ev.size || 1) / 8, 0, 1);
+    inner.thinkingSince = 0; inner.toolSince = 0; inner.ef *= 0.3;
+    if (ev.status === 'done') { inner.v += 0.15 + 0.2 * size; inner.c += 0.2; inner.a += 0.1 + 0.15 * size; inner.mood += 0.03 + 0.04 * size; }
+    else if (ev.status === 'failed') { inner.v -= 0.25; inner.c -= 0.2; inner.mood -= 0.06; }
+    else if (ev.status === 'not_confirmed') { inner.c -= 0.12; }
+  } else if (kind === 'praise') { inner.v += 0.3; inner.mood += 0.05; _react('delight', 0.6); }
+  else if (kind === 'felt') {
+    inner.a += (_clampI(+ev.energy || 0, 0, 1) - inner.a) * 0.6;
+    inner.v += (_clampI(+ev.mood || 0, -1, 1) - inner.v) * 0.6;
+  } else return false;
+  inner.a = _clampI(inner.a, 0, 1); inner.v = _clampI(inner.v, -1, 1); inner.c = _clampI(inner.c, 0, 1);
+  inner.ef = _clampI(inner.ef, 0, 1); inner.mood = _clampI(inner.mood, -0.25, 0.25);
+  inner.lastEvent = now;
+  return true;
+};
+window.getInner = function () { return Object.assign({}, inner); };
+function innerStep(o, frame, t, dt, idleLike, now) {
+  dt = Math.min(0.1, Math.max(0.001, dt || 1 / 30));
+  const back = (x, base, tau) => x + (base - x) * (1 - Math.exp(-dt / tau));
+  inner.mood = back(inner.mood, 0, INNER_TAU.mood);
+  inner.a = back(inner.a, INNER_BASE.a, INNER_TAU.a);
+  inner.v = back(inner.v, AFFECT_BASE.v + inner.mood, INNER_TAU.v);
+  inner.c = back(inner.c, INNER_BASE.c, INNER_TAU.c);
+  inner.ef = back(inner.ef, 0, INNER_TAU.ef);
+  if (typeof currentAvatarState !== 'undefined' && currentAvatarState === 'speaking') inner.thinkingSince = 0;
+  // the old feeling follows the inner state, so breathing, talking beats and glances keep their own logic
+  affect.te = _clampI(0.15 + 0.95 * inner.a, 0, 1); affect.tv = inner.v; affect.until = now + 1;
+  const a = inner.a, v = inner.v, still = idleLike ? 1 : 0.5;
+  // tension (activated and unhappy): a hunch, chin down, arms drawn in
+  const tension = _clampI((a - 0.45) * 1.8, 0, 1) * _clampI(0.25 - v, 0, 1);
+  o.chestX += 0.05 * tension * still; o.headX += 0.05 * tension * still;
+  o.luaZ += 0.06 * tension; o.ruaZ -= 0.06 * tension;
+  // openness (things going well): arms a little away from the body, chest open
+  const open = _clampI(v, 0, 1) * (0.5 + 0.5 * a);
+  o.luaZ -= 0.08 * open * still; o.ruaZ += 0.08 * open * still; o.chestX -= 0.03 * open * still;
+  // effort: she leans into the work
+  o.spineX += 0.06 * inner.ef * still; o.headX += 0.04 * inner.ef * still;
+  // unsure: a slow head tilt, on with low confidence and off only once it has clearly recovered
+  if (!inner.unsure && inner.c < 0.4) { inner.unsure = true; inner.tiltSide = Math.random() < 0.5 ? -1 : 1; }
+  else if (inner.unsure && inner.c > 0.55) inner.unsure = false;
+  inner.tilt += ((inner.unsure ? 0.12 : 0) - inner.tilt) * Math.min(1, dt * 1.5);
+  o.headZ += inner.tilt * inner.tiltSide;
+  // thinking changes with how long it takes: a glance up, then her weight shifts, then a hand to the chin
+  const hand = inner.thinkingSince ? smooth((now - inner.thinkingSince - 5) / 1.2) : 0;
+  inner.hand += (hand - inner.hand) * Math.min(1, dt * 3);
+  if (inner.thinkingSince) {
+    const d = now - inner.thinkingSince;
+    o.headX -= 0.06 * smooth(d / 1.2) * still;
+    o.spineZ = (o.spineZ || 0) + 0.03 * inner.thinkSide * smooth((d - 2.5) / 1.5) * still;
+  }
+  if (inner.hand > 0.001) {
+    if (inner.thinkSide > 0) { o.ruaX += 0.42 * inner.hand; o.rlaY += 1.05 * inner.hand; o.ruaY += 0.25 * inner.hand; }
+    else { o.luaX += 0.42 * inner.hand; o.llaY -= 1.05 * inner.hand; o.luaY -= 0.25 * inner.hand; }
+  }
+  // a step that drags on shows: a small restless shift that grows after a few seconds
+  if (inner.toolSince) {
+    const g = smooth((now - inner.toolSince - 4) / 4) * (0.5 + 0.5 * a);
+    o.headY += 0.03 * g * Math.sin(t * 1.7); o.spineY += 0.02 * g * Math.sin(t * 1.1 + 1);
   }
 }
 
@@ -2688,9 +2823,22 @@ function playProcedural(name) {
   // During an asked-for clip or a walk the body is busy; say no honestly so
   // the caller can try something else.
   if (vrmGestureActive || walkW > 0.5) return false;
-  procGesture = { name: name, start: performance.now() / 1000, dur: PROC[name].dur };
+  const now = performance.now() / 1000;
+  if (window.EVA_EXPRESSIVE) {
+    // never the same gesture twice: its size follows her arousal, its pace too, with a little jitter
+    if (procGesture) procFading = { g: procGesture, at: now };   // the interrupted one fades out under it
+    // bounded so the biggest gestures (a full stretch) stay within a person's arm speed even when she is
+    // at her most activated: size at most +10 %, pace at most 5 % quicker
+    const k = _clampI((0.85 + 0.25 * inner.a) * rnd(0.95, 1.05), 0.85, 1.1);
+    const pace = _clampI((1.12 - 0.17 * inner.a) * rnd(0.97, 1.03), 0.95, 1.15);
+    procGesture = { name: name, start: now, dur: PROC[name].dur * pace, k };
+    return true;
+  }
+  procGesture = { name: name, start: now, dur: PROC[name].dur };
   return true;
 }
+let procFading = null;      // { g, at }: EVA_EXPRESSIVE only
+const GESTURE_FADE_S = 0.25;
 
 window.setGaze = function (gx, gy, ttlMs) {
   if (!window.EVA_PROCEDURAL) return;
@@ -2789,15 +2937,18 @@ const bl = { seed: (Math.random() * 1e6) | 0, init: false, fol: {}, breath: 0, s
 const _PLANT_K = 0.95, _PLANT_N = Math.asin(0.95);
 function stridePlant(ph) { return Math.asin(_PLANT_K * Math.sin(ph)) / _PLANT_N; }
 
+// EVA_EXPRESSIVE: the arms follow through springs too, so an interrupted or blended gesture never snaps them
+const BL_FOLLOW_ARMS = { luaX: [14, 0.85], ruaX: [14, 0.85], luaZ: [14, 0.85], ruaZ: [14, 0.85],
+                         llaY: [15, 0.85], rlaY: [15, 0.85] };
 function _blFollow(ch, x, dt) {
-  const w0 = BL_FOLLOW[ch][0], z = BL_FOLLOW[ch][1];
+  const spec = BL_FOLLOW[ch] || BL_FOLLOW_ARMS[ch], w0 = spec[0], z = spec[1], windup = !!BL_FOLLOW[ch];
   let s = bl.fol[ch];
   if (!s) { bl.fol[ch] = { y: x, v: 0, xp: x, armed: true, calm: 0, cool: 0 }; return x; }
   const xd = (x - s.xp) / dt, a = Math.abs(xd);
   s.xp = x;
   if (s.cool > 0) s.cool -= dt;
   if (a < 0.12) { s.calm += dt; if (s.calm > 0.2) s.armed = true; } else s.calm = 0;
-  if (s.armed && s.cool <= 0 && a > 0.5) {       // a sizeable move begins: a small wind-up the other way first
+  if (windup && s.armed && s.cool <= 0 && a > 0.5) {       // a sizeable move begins: a small wind-up the other way first
     s.v -= Math.sign(xd) * Math.min(3.0, 1.2 + 2.0 * a);
     s.armed = false; s.cool = 0.7;
   }
@@ -2818,6 +2969,7 @@ function _bodyLife(frame, now) {
   bl.walkPrev = wW;
   // followers: head leads, chest and spine follow; overshoot and anticipation
   for (const ch in BL_FOLLOW) o[ch] = _blFollow(ch, o[ch] || 0, dt);
+  if (window.EVA_EXPRESSIVE) for (const ch in BL_FOLLOW_ARMS) o[ch] = _blFollow(ch, o[ch] || 0, dt);
   // echo of the head's motion into the torso (transient: fast minus slow low-pass, so no static lean)
   const hv = [o.headX, o.headY, o.headZ], k1 = 1 - Math.exp(-dt / 0.12), k2 = 1 - Math.exp(-dt / 0.3);
   if (!bl.echoOk) { bl.echoOk = true; for (let i = 0; i < 3; i++) { bl.e1[i] = hv[i]; bl.e2[i] = hv[i]; } }
@@ -3000,40 +3152,50 @@ const poseController = {
     let kneeL = 0, kneeR = 0;
     let footLX = 0, footRX = 0;
 
-    // one-shot gesture over the activity
-    if (procGesture && window.EVA_PROCEDURAL) {
-      const g = procGesture, def = PROC[g.name];
+    // one-shot gesture over the activity -- and, EVA_EXPRESSIVE, the one it interrupted fading out beneath it
+    // instead of vanishing in one frame (the arms used to jump back from wherever it had them).
+    const endGesture = (g) => {
+      if (g === procGesture) procGesture = null;
+      if (procFading && g === procFading.g) procFading = null;
+    };
+    const runGesture = (g, mul) => {
+      const def = PROC[g.name];
       const age = (g.freeze != null) ? g.freeze * g.dur : performance.now() / 1000 - g.start;   // freeze: lab only
       const p = age / g.dur;
       if (p >= 1 || !def) {
-        procGesture = null;
+        endGesture(g);
       } else {
         // Rise and fall at a human pace: a hand travels to the chin in about
         // half a second, not in three frames.
         const rise = def.rise || Math.min(0.5, g.dur * 0.3), fall = def.fall || Math.min(0.55, g.dur * 0.35);
-        const env = Math.min(smooth(age / rise), smooth((g.dur - age) / fall)) * T('POSE_GAIN', 1);
+        const env = Math.min(smooth(age / rise), smooth((g.dur - age) / fall)) * T('POSE_GAIN', 1) * mul * (g.k || 1);
         let res = {};
-        try { res = def.f(rest, p, t) || {}; } catch (e) { res = {}; procGesture = null; }
+        try { res = def.f(rest, p, t) || {}; } catch (e) { res = {}; endGesture(g); }
         for (const k in (res.set || {})) o[k] += (res.set[k] - o[k]) * env;
         for (const k in (res.add || {})) o[k] += res.add[k] * env;
-        shoulders = (res.shoulders || 0) * env;
-        squat = (res.squat || 0) * env;
-        gestureMouth = (res.mouth || 0) * env;
-        hipShift = ((res.hipShift != null) ? res.hipShift : (res.add && res.add.hipShift) || 0) * env;
-        hipRoll = ((res.hipRoll != null) ? res.hipRoll : (res.add && res.add.hipRoll) || 0) * env;
-        hipYaw = ((res.hipYaw != null) ? res.hipYaw : (res.add && res.add.hipYaw) || 0) * env;
+        shoulders += (res.shoulders || 0) * env;
+        squat += (res.squat || 0) * env;
+        gestureMouth += (res.mouth || 0) * env;
+        hipShift += ((res.hipShift != null) ? res.hipShift : (res.add && res.add.hipShift) || 0) * env;
+        hipRoll += ((res.hipRoll != null) ? res.hipRoll : (res.add && res.add.hipRoll) || 0) * env;
+        hipYaw += ((res.hipYaw != null) ? res.hipYaw : (res.add && res.add.hipYaw) || 0) * env;
         if (res.legs) {
-          thighLX = ((res.legs.thighLX != null) ? res.legs.thighLX : (res.legs.thighL || 0)) * env;
-          thighLZ = (res.legs.thighLZ || 0) * env;
-          thighRX = ((res.legs.thighRX != null) ? res.legs.thighRX : (res.legs.thighR || 0)) * env;
-          thighRZ = (res.legs.thighRZ || 0) * env;
-          kneeL = (res.legs.kneeL || 0) * env;
-          kneeR = (res.legs.kneeR || 0) * env;
-          footLX = ((res.legs.footLX != null) ? res.legs.footLX : (res.legs.footL || 0)) * env;
-          footRX = ((res.legs.footRX != null) ? res.legs.footRX : (res.legs.footR || 0)) * env;
+          thighLX += ((res.legs.thighLX != null) ? res.legs.thighLX : (res.legs.thighL || 0)) * env;
+          thighLZ += (res.legs.thighLZ || 0) * env;
+          thighRX += ((res.legs.thighRX != null) ? res.legs.thighRX : (res.legs.thighR || 0)) * env;
+          thighRZ += (res.legs.thighRZ || 0) * env;
+          kneeL += (res.legs.kneeL || 0) * env;
+          kneeR += (res.legs.kneeR || 0) * env;
+          footLX += ((res.legs.footLX != null) ? res.legs.footLX : (res.legs.footL || 0)) * env;
+          footRX += ((res.legs.footRX != null) ? res.legs.footRX : (res.legs.footR || 0)) * env;
         }
       }
+    };
+    if (procFading && window.EVA_PROCEDURAL) {
+      const fk = window.EVA_EXPRESSIVE ? 1 - smooth((performance.now() / 1000 - procFading.at) / GESTURE_FADE_S) : 0;
+      if (fk <= 0) procFading = null; else runGesture(procFading.g, fk);
     }
+    if (procGesture && window.EVA_PROCEDURAL) runGesture(procGesture, 1);
 
     // Dynamic screen-space procedural pointing toward real coordinates
     if (dynamicPointTarget && window.EVA_PROCEDURAL) {
@@ -3294,7 +3456,7 @@ function playClip(name) {
   }
   if (vrmInstance) startCrossfade(0.35);
   if (activeGltfAction) activeGltfAction.stop();
-  procGesture = null;
+  procGesture = null; procFading = null;
   activeGltfAction = gltfMixer.clipAction(clip);
   activeGltfAction.reset();
   activeGltfAction.setLoop(THREE.LoopOnce);
@@ -3442,7 +3604,7 @@ function tick() {
         writePose(presenceStep(fr, t, dt, idleLike), nowS);
       } catch (e) {
         console.warn('pose controller error (falling back to the rest pose):', e && e.message);
-        procGesture = null;
+        procGesture = null; procFading = null;
       }
     }
     try { clothStep(dt, t); } catch (e) { window.EVA_CLOTH_PHYSICS = false; console.warn('cloth physics disabled after an error:', e && e.message); }
