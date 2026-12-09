@@ -1260,5 +1260,62 @@ check('Generative motion: dynamic screen-space pointing solves IK toward targets
   assert(Math.abs((settled.o.luaX || 0)) < 0.1, 'did not settle after pointing');
 });
 
+// ---- EVA_EXPRESSIVE off must be exactly the body as it was ---------------------------------------------
+// tools/fixtures/motion_golden.json was recorded from the page BEFORE the expressive layer existed
+// (2026-12-09, after the body-truth fixes). A scenario that exercises every path the layer touches --
+// activities, an interrupted gesture, reactions, appraisals, feelings, a finished task, a requested clip --
+// must reproduce it bone for bone with the flag off. Re-record only on purpose:
+//   EVA_RECORD_GOLDEN=1 node tools/motion_test.js
+function expressiveScenario(flagOn) {
+  const w = world(777);
+  w.ctx.window.EVA_PRESENCE = true;
+  w.ctx.window.EVA_EXPRESSIVE = !!flagOn;
+  const s = stepper(w), frames = [];
+  const run = (n) => { for (let i = 0; i < n; i++) { s.step(); frames.push(snapshot(w.bones)); } };
+  const appraise = (ev) => { if (typeof w.ctx.window.appraise === 'function') w.ctx.window.appraise(ev); };
+  w.api.setWorld(worldPayload());
+  const acts = Object.keys(w.api.ACT), gs = Object.keys(w.api.PROC);
+  w.api.setActivity(acts[0]); run(30);
+  w.api.play(gs[0]); run(12);
+  w.api.play(gs[1]); run(40);                                   // interrupts the first
+  appraise({ kind: 'tool_start', effect: 'INTERACT', side: 1 }); run(15);
+  appraise({ kind: 'tool_result', ok: false, severity: 0.6 }); run(20);
+  w.api.emote('oops', 0.7); run(30);
+  appraise({ kind: 'thinking' }); run(30);
+  w.api.setAffect(0.3, -0.4, 5); run(40);
+  w.api.emote('delight', 0.6); run(30);
+  appraise({ kind: 'task_end', status: 'done', size: 5 });
+  w.api.setAvatarState('success', { size: 3 }); run(40);
+  w.api.setAvatarState('idle');
+  w.ctx.vrmGestureActive = true; w.api.emote('curious', 0.8); run(20); w.ctx.vrmGestureActive = false;
+  if (acts[1]) { w.api.setActivity(acts[1]); run(30); }
+  return frames;
+}
+function goldenOf(frames) {
+  let h = 2166136261 >>> 0;
+  const sample = [];
+  frames.forEach((f, i) => {
+    const vals = Object.keys(f).sort().map(k => f[k].toFixed(9));
+    for (const ch of vals.join('|')) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+    if (i % 10 === 0) sample.push(Object.keys(f).sort().map(k => +f[k].toFixed(6)));
+  });
+  return { frames: frames.length, hash: h, sample };
+}
+const GOLDEN = path.join(root, 'tools', 'fixtures', 'motion_golden.json');
+if (process.env.EVA_RECORD_GOLDEN) {
+  fs.mkdirSync(path.dirname(GOLDEN), { recursive: true });
+  fs.writeFileSync(GOLDEN, JSON.stringify(goldenOf(expressiveScenario(false))));
+  console.log('  recorded ' + GOLDEN);
+}
+check('EVA_EXPRESSIVE off: every bone exactly as before the expressive layer (golden scenario)', () => {
+  const want = JSON.parse(fs.readFileSync(GOLDEN, 'utf8'));
+  const got = goldenOf(expressiveScenario(false));
+  assert(got.frames === want.frames, `frames ${got.frames} != ${want.frames}`);
+  for (let i = 0; i < want.sample.length; i++)
+    for (let j = 0; j < want.sample[i].length; j++)
+      assert(Math.abs(want.sample[i][j] - got.sample[i][j]) < 1e-6, `frame ${i * 10} channel ${j} differs`);
+  assert(got.hash === want.hash, 'a bone moved differently somewhere (hash)');
+});
+
 console.log(failures ? `\n${failures} motion check(s) FAILED` : '\nall motion checks passed');
 process.exit(failures ? 1 : 0);
