@@ -146,12 +146,13 @@ def _is_audio(ref: str) -> bool:
     return "/asr" in r or "/tts" in r or ":asr" in r or ":tts" in r
 
 
-def pace(ref: str, clock=None, sleep=None) -> float:
+def pace(ref: str, clock=None, sleep=None, waiter=None) -> float:
     """Waits, if needed, so this provider stays under its budget. Returns the seconds waited."""
     import time as _t
     is_test = clock is not None or sleep is not None
     clock = clock or _t.monotonic
-    sleep = sleep or _t.sleep
+    # waiter: a sleep that may raise to abandon the wait (core/llm.py: "stop" during a 60 s Retry-After hold)
+    sleep = sleep or waiter or _t.sleep
     try:
         name, _ = parse(ref)
     except Exception:

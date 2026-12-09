@@ -34,7 +34,7 @@ CORE = (
     # memory, skills, time
     "remember", "recall", "forget", "find_skill", "load_skill", "read_skill_file", "save_skill",
     "get_current_time", "notify", "schedule_reminder", "stop_activity",
-    "use_tools",
+    "use_tools", "update_plan",
 )
 
 GROUPS = {

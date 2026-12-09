@@ -74,12 +74,21 @@ def _argument_error(name, fn, args, exc):
     inside the tool's own body is a real fault and still logged with its
     traceback."""
     message = str(exc)
-    signature_problem = ("unexpected keyword argument" in message
-                         or "required positional argument" in message
-                         or "positional arguments but" in message)
+    # The call's own arguments decide (2026-12-09): if they bind to the signature, the TypeError came from
+    # inside the tool's body -- a bug, even when its message happens to read like a signature problem.
+    try:
+        inspect.signature(fn).bind(**args)
+        binds = True
+    except TypeError:
+        binds = False
+    except ValueError:                      # no signature to read (a builtin): fall back to the message
+        binds = None
+    signature_problem = (not binds) if binds is not None else (
+        "unexpected keyword argument" in message or "required positional argument" in message
+        or "positional arguments but" in message)
     if not signature_problem:
         log.exception(f"Tool '{name}' raised TypeError during execution, args={args}")
-        return {"error": f"{name} failed: {message}"}
+        return {"ok": False, "error": f"{name} failed: {message}", "tool_bug": True, "error_kind": "tool_bug"}
     try:
         params = inspect.signature(fn).parameters
         accepted = [p for p in params if not p.startswith("_")]
@@ -88,7 +97,7 @@ def _argument_error(name, fn, args, exc):
     except (TypeError, ValueError):
         accepted = required = None
     log.warning(f"Tool '{name}' called with wrong arguments {sorted(args)}: {message}")
-    out = {"ok": False, "error": f"{name} does not take those arguments: {message}"}
+    out = {"ok": False, "error": f"{name} does not take those arguments: {message}", "error_kind": "argument"}
     if accepted is not None:
         out["accepts"] = accepted
         out["required"] = required

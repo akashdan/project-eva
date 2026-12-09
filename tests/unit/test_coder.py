@@ -35,6 +35,7 @@ def _make_fake_popen(output="\x1b[32mDone.\x1b[0m Wrote hello.py\n", returncode=
 
 
 class TestSafeFolder:
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path semantics")
     def test_rejects_home_drive_and_settings(self):
         home = os.path.expanduser("~")
         assert coder.safe_folder(home)[0] is None

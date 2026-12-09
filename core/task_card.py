@@ -75,6 +75,7 @@ class TaskCard:
         self.changes = []          # checkpoint ids this task made (undo order: newest first)
         self.undone = False
         self.replay = ""           # folder of the step-by-step replay, when one was kept
+        self.plan = []             # her milestones (core/plan.py), when she made a plan
         self.acted = False
 
     # ---- while she works -----------------------------------------------------------------
@@ -140,7 +141,8 @@ class TaskCard:
     def to_dict(self):
         return {"id": self.id, "task": self.task, "started": self.started, "ended": self.ended,
                 "status": self.status, "why": self.why, "steps": list(self.steps), "changes": list(self.changes),
-                "undone": self.undone, "replay": self.replay, "summary": self.summary()}
+                "undone": self.undone, "replay": self.replay, "summary": self.summary(),
+                **({"plan": list(self.plan)} if getattr(self, "plan", None) else {})}
 
     @classmethod
     def from_dict(cls, d):
@@ -159,6 +161,7 @@ class TaskCard:
         c.changes = list(d.get("changes") or [])
         c.undone = bool(d.get("undone"))
         c.replay = str(d.get("replay") or "")
+        c.plan = list(d.get("plan") or [])
         c.acted = True
         return c
 

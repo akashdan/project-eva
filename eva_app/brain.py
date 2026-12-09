@@ -116,6 +116,8 @@ def install(ctx):
 
     def on_heard_activity():
         performer.event("heard")          # a glance: she noticed you spoke
+        if getattr(ctx, "appraise", None) is not None:
+            ctx.appraise({"kind": "heard"})
         bridge.fire(lambda: avatar.set_avatar_state("listening"))
         if config.PRESENCE:
             bridge.fire(avatar.acknowledge)   # a small nod and a smile: she heard you
@@ -168,15 +170,30 @@ def install(ctx):
             history.put_card(card)
             status = (card or {}).get("status")
             if status == "done":
-                bridge.fire(lambda: avatar.set_avatar_state("success"))
+                size = len((card or {}).get("steps") or [])      # a bigger job earns a bigger celebration
+                bridge.fire(lambda: avatar.set_avatar_state("success", {"size": size}))
             elif status == "failed":
                 bridge.fire(lambda: avatar.set_avatar_state("error"))
             if getattr(ctx, "feeling", None) is not None:
                 ctx.feeling.finished(card)          # done: delight, bigger for a bigger job; failed: oops
+            if getattr(ctx, "appraise", None) is not None:
+                ctx.appraise(inner_state.task_ended(card))
         bridge.fire(lambda: avatar.chat_popup.put_card(card))
     agent.on_task_card = on_task_card
     if getattr(ctx, "feeling", None) is not None:
         agent.on_feeling = ctx.feeling.felt         # "[proud] ..." at the start of her reply
+
+    # ---- a living body (core/inner_state.py): what happened, for the page's inner state -------------
+    from core import inner_state
+
+    def appraise(event):
+        if event and getattr(config, "EVA_EXPRESSIVE", False):
+            bridge.fire(lambda: avatar.appraise(event))
+    import capabilities as _caps
+    agent.tool_starters.append(lambda name, args: appraise(inner_state.tool_started(
+        name, args, _caps.effect_of(name, args if isinstance(args, dict) else {}))))
+    agent.tool_observers.append(lambda name, args, result: appraise(inner_state.tool_finished(name, args, result)))
+    ctx.appraise = appraise
 
     def on_card_action(name, card_id):
         if name == "stop":

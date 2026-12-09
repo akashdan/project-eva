@@ -1,4 +1,6 @@
 """Unit tests for command_policy."""
+import os
+
 import pytest
 
 import command_policy as cp
@@ -41,6 +43,7 @@ class TestParse:
 
 
 class TestProgramName:
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path semantics")
     def test_normalizes_path_and_exe(self):
         assert cp.program_name([r"C:\Windows\System32\WHOAMI.EXE"]) == "whoami"
         assert cp.program_name(["/usr/bin/git"]) == "git"

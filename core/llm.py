@@ -99,6 +99,8 @@ def explain_error(exc) -> str:
                 "build.nvidia.com, or set a model it can use in config.py.")
     if status == 404 or "notfound" in name.lower():
         return f"The model {last_model()} wasn't found. Check MODEL_ID in config.py."
+    if isinstance(exc, ProviderEmptyError):
+        return "The model service sent back only errors just now. Try again in a moment."
     if status == 429 or "ratelimit" in name.lower():
         return "I've hit the provider's rate limit. Give me a minute and ask again."
     if "connection" in name.lower() or "timeout" in name.lower() or "timed out" in text:
@@ -228,6 +230,29 @@ class thinking:
         return False
 
 
+class Aborted(Exception):
+    """A wait before a model call was abandoned because the person stopped or spoke."""
+
+
+def abortable_sleep(seconds: float):
+    """time.sleep that honours the current thread's abort check every ABORT_POLL_SECONDS. A retry
+    back-off (up to ~22 s) and a provider's Retry-After hold (up to 60 s) used to ignore "stop"."""
+    fn = getattr(_ABORT, "fn", None)
+    end = time.monotonic() + max(0.0, float(seconds or 0))
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        if fn is not None:
+            try:
+                why = fn()
+            except Exception:
+                why = None
+            if why:
+                raise Aborted(why)
+        time.sleep(min(ABORT_POLL_SECONDS, left))
+
+
 def set_abort(fn):
     """The current thread's check, read between streamed chunks (core/agent.py sets it)."""
     _ABORT.fn = fn
@@ -281,7 +306,7 @@ def _call_model(messages: list[dict], system_prompt: str, tools: list, ref: str 
         kw.pop("tools", None)
         kw.pop("tool_choice", None)
     if _CLIENT["c"] is None:
-        providers.pace(ref)               # one shared budget per provider (providers.pace)
+        providers.pace(ref, waiter=abortable_sleep)   # one shared budget per provider; "stop" ends the wait
     stream = _client(ref).chat.completions.create(**kw)
 
     content_parts, reasoning_parts = [], []
@@ -413,11 +438,22 @@ def _call_model(messages: list[dict], system_prompt: str, tools: list, ref: str 
     tool_calls = []
     for idx in sorted(tool_call_chunks):
         entry = tool_call_chunks[idx]
+        if not entry.get("name"):
+            # A call with no name cannot be run or answered sensibly ("There is no tool called None").
+            log.warning(f"Dropping a tool call with no name (arguments {str(entry.get('arguments'))[:120]!r})")
+            continue
+        call_ = {"id": entry["id"], "name": entry["name"], "args": {}}
         try:
             args = json.loads(entry["arguments"]) if entry["arguments"] else {}
-        except json.JSONDecodeError:
-            args = {}
-        tool_calls.append({"id": entry["id"], "name": entry["name"], "args": args})
+            if not isinstance(args, dict):
+                raise ValueError("arguments are not an object")
+            call_["args"] = args
+        except (json.JSONDecodeError, ValueError):
+            # Before 2026-12-09 these became {} and the tool ran with no arguments. Now the call is answered
+            # with an ARGUMENT error quoting what was sent (core/agent.py), and the model can correct it.
+            call_["args_error"] = str(entry["arguments"])[:400]
+            log.warning(f"Tool call {entry['name']} had malformed arguments: {call_['args_error'][:200]!r}")
+        tool_calls.append(call_)
 
     return {
         "content": content,
@@ -432,6 +468,17 @@ def _call_model(messages: list[dict], system_prompt: str, tools: list, ref: str 
         "provider_error": provider_error,
         "tool_calls": tool_calls,
     }
+
+
+def _aborted_result(why):
+    log.info(f"Model call abandoned before it was sent: {why}")
+    return {"content": "", "reasoning_content": None, "reasoning_leak": False, "provider_error": False,
+            "tool_calls": [], "aborted": why}
+
+
+class ProviderEmptyError(RuntimeError):
+    """Every attempt came back as a provider error envelope: there is no reply to give. Raised so the
+    runtime explains it (explain_error) instead of the turn ending in silence."""
 
 
 FALLBACK_ATTEMPTS = 2          # tries on a busy model before the next in the chain answers
@@ -485,12 +532,21 @@ def call(messages: list[dict], system_prompt: str, tools: list, attempts: int = 
         delay = 1.5
         for attempt in range(tries):
             try:
-                out = _call_model(messages, system_prompt, tools, ref=ref)
+                try:
+                    out = _call_model(messages, system_prompt, tools, ref=ref)
+                except Aborted as stop:
+                    return _aborted_result(str(stop))
                 # A provider error envelope means this call produced nothing
                 # usable, even though it came back 200 with no exception.
                 # Retried on the same backoff as a transport failure.
                 if out.get("provider_error") and not out["tool_calls"] and attempt < tries - 1:
                     raise _ProviderErrorEnvelope("provider returned an error envelope as content")
+                if out.get("provider_error") and not out["tool_calls"]:
+                    if not final:                  # the next model in the chain may answer properly
+                        log.warning(f"Model {providers.describe(ref)} answered only with error envelopes -- "
+                                    f"using {providers.describe(refs[i + 1])}")
+                        break
+                    raise ProviderEmptyError("the model service answered only with error messages")
                 if _last["ref"] != ref:
                     if ref != refs[0] or _last["ref"] is not None:
                         log.info(f"Model now answering: {providers.describe(ref)}")
@@ -526,7 +582,10 @@ def call(messages: list[dict], system_prompt: str, tools: list, attempts: int = 
                     providers.hold(ref, told)      # every caller waits, not only this one
                 log.warning(f"{type(e).__name__}: {e} -- retrying in {max(delay, told)}s "
                             f"(attempt {attempt + 1}/{tries})")
-                time.sleep(0 if told else delay)   # pace() does the waiting when the provider said how long
+                try:
+                    abortable_sleep(0 if told else delay)
+                except Aborted as stop:
+                    return _aborted_result(str(stop))   # pace() does the waiting when the provider said how long
                 delay *= 2
     raise last_error or RuntimeError("no model to call")
 

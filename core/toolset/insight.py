@@ -6,7 +6,7 @@ import webbrowser
 
 from core import replay, vitals
 from core.effects import Effect as E, Surface as S
-from core.registry import INT, STR, register
+from core.registry import ARR, INT, STR, register
 
 
 def _open(path):
@@ -90,3 +90,8 @@ register("forget_routine", "Forget a routine you noticed ('stop offering Spotify
          "them (what='all'). A forgotten one is not learned again.",
          {"what": STR("Words from its name, or 'all'.")}, surface=S.SELF, effect=E.MODIFY, fn=forget_routine,
          embodied=False)
+register("update_plan", "Plan a task with several outcomes: milestones 'what must be true | how you will know', "
+         "not clicks. Send with your first action; revise when what you see changes things. Skip for one-step tasks.",
+         {"milestones": ARR("string", "Replaces open milestones."), "done": INT("Milestone id done."),
+          "failed": INT("Milestone id that cannot be done."), "why": STR(), "drop": INT("Milestone id not needed.")},
+         surface=S.SELF, effect=E.OBSERVE, embodied=False)          # bound by core/agent.py (per turn)
