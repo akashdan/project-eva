@@ -2592,8 +2592,8 @@ const AVATAR_STATE_CONFIGS = {
   },
   error: {
     headZ: -0.10, headX: 0.14, spineX: 0.12, chestX: 0.08,
-    mouth: 'normal', expr: 'Sad', blush: 0, sweat: true, framing: 'default',
-    gesture: 'p_bow_eshaku'
+    mouth: 'normal', expr: 'Sad', blush: 0, sweat: true, framing: 'default'
+    // no canned bow: the failure shows through the feeling ('oops', scaled to how bad it was)
   },
   extended_idle: {
     headZ: 0.08, headX: -0.03, spineX: -0.04, chestX: -0.02,
@@ -2642,6 +2642,17 @@ window.setCameraFraming = function (mode) {
   }
 };
 
+// A finished task is celebrated in proportion to the job (2026-12-09): a one-step task gets only her
+// face and the feeling's delight; a few steps, a fist pump; only a long job earns a dance. Before, every
+// success played a random full dance, the clearest "canned character" moment.
+function successGesture(size) {
+  const n = +size || 0;
+  if (n <= 1) return null;
+  if (n <= 4) return 'p_fist_pump_victory';
+  const big = ['p_fist_pump_victory', 'p_the_shoot', 'p_billy_bounce', 'p_best_mates', 'p_dance_pop'];
+  return big[Math.floor(Math.random() * big.length)];
+}
+
 window.setAvatarState = function (stateName, opts = {}) {
   const cfg = AVATAR_STATE_CONFIGS[stateName];
   if (!cfg) return false;
@@ -2660,8 +2671,7 @@ window.setAvatarState = function (stateName, opts = {}) {
   if (typeof window.setSweatDrop === 'function') window.setSweatDrop(cfg.sweat);
   if (typeof window.setCameraFraming === 'function') window.setCameraFraming(cfg.framing);
 
-  const victoryGestures = ['p_fist_pump_victory', 'p_the_shoot', 'p_billy_bounce', 'p_best_mates', 'p_dance_pop'];
-  const gesture = (opts && opts.gesture) || (stateName === 'success' ? victoryGestures[Math.floor(Math.random() * victoryGestures.length)] : cfg.gesture);
+  const gesture = (opts && opts.gesture) || (stateName === 'success' ? successGesture(opts && opts.size) : cfg.gesture);
   if (gesture && typeof playProcedural === 'function') {
     playProcedural(gesture);
   }

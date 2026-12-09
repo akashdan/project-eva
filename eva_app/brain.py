@@ -168,7 +168,8 @@ def install(ctx):
             history.put_card(card)
             status = (card or {}).get("status")
             if status == "done":
-                bridge.fire(lambda: avatar.set_avatar_state("success"))
+                size = len((card or {}).get("steps") or [])      # a bigger job earns a bigger celebration
+                bridge.fire(lambda: avatar.set_avatar_state("success", {"size": size}))
             elif status == "failed":
                 bridge.fire(lambda: avatar.set_avatar_state("error"))
             if getattr(ctx, "feeling", None) is not None:

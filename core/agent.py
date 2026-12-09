@@ -386,8 +386,9 @@ class Agent:
         self._learn(tool, args, result)
         if name == "load_skill":
             self._activity_from_skill(result)
-        if isinstance(result, dict) and result.get("error"):
-            self._on_state("error", "")
+        # A failed STEP no longer puts her body in the "error" state: one failed step used to set off a
+        # bow, a sweat drop, a sad face, a shrug and a facepalm together, and most tasks recover from it.
+        # The task's outcome (its card) decides; the step shows only as a small appraisal (core/inner_state).
         return result
 
     # ---- one turn -------------------------------------------------------------------

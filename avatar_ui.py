@@ -1023,9 +1023,14 @@ class AvatarWidget(QWidget):
         self.view.page().runJavaScript(
             f"if (window.setAffect) setAffect({float(energy):.2f}, {float(mood):.2f}, {float(hold_s):.0f});")
 
+    # Every reaction the page's emote() knows (web/avatar_3d.html). Before 2026-12-09 only the first five
+    # passed, so [proud]/[excited]/[sorry]/[surprised] and the rest never reached her body.
+    EMOTES = ("eager", "delight", "oops", "curious", "proud", "jolt", "bow", "gasp", "victory",
+              "confident", "wave", "startle")
+
     def emote(self, name: str, size: float = 0.6):
-        """A generated reaction: eager, delight, oops, curious, proud (varies every time)."""
-        if name in ("eager", "delight", "oops", "curious", "proud"):
+        """A generated reaction (varies every time); see EMOTES."""
+        if name in self.EMOTES:
             self.view.page().runJavaScript(f"if (window.emote) emote('{name}', {float(size):.2f});")
 
     def set_expression(self, name: str, weight: float = 1.0):

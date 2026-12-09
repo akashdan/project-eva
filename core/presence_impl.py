@@ -76,6 +76,9 @@ def resolve_gesture(name: str):
     return g, f"there is no {name!r} animation, so I played {g!r} instead"
 
 
+JUMP_WAIT_BASE = 3.0         # seconds the page has to finish a jump, plus 1.3 s per jump
+
+
 def bind_presence(avatar, run_on_gui_sync, fire_on_gui):
     def play_animation(name, loop=False, times=1):
         gesture, note = resolve_gesture(name)
@@ -87,7 +90,9 @@ def bind_presence(avatar, run_on_gui_sync, fire_on_gui):
             done = threading.Event()
             n = max(1, min(5, int(times or 1)))
             fire_on_gui(lambda: avatar.jump(n, on_done=lambda: done.set()))
-            done.wait(timeout=3 + 1.3 * n)
+            if not done.wait(timeout=JUMP_WAIT_BASE + 1.3 * n):
+                # HANDOFF lesson 4.1: play_animation must report the truth, never a jump that did not happen.
+                return {"ok": False, "played": gesture, "error": "the jump did not finish (the avatar page did not answer)"}
             result = {"ok": True, "jumps": n}
         else:
             box, done = {}, threading.Event()
