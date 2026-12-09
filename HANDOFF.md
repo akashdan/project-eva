@@ -1890,3 +1890,56 @@ recogniser from the finished file.
 TODO: finish checks; deploy; restart; run scorecard; reader trial with lightning; then the lifelike work
 (body and cloth motion, personality, staying out of the way, dancing to music, interacting with windows).
 The PC has untracked test leftovers: tools/jobs/coder_escape.txt, Documents\Eva\code\_contain_test_*.
+
+## 69. Next generation: reasoning, autonomy, exception handling, a living body (2026-12-09) -- branch eva-nextgen-upgrade
+
+Asked for (owner's fork): multi-step reasoning, intelligent autonomous actions, step-by-step planning,
+exception handling, and "instead of a fixed set of actions make her movement reactive and dynamic -- a
+digital being, not a fixed animated character". Planned, reviewed twice and revised before any code; the
+plan is kept with the project, and the review's main point is below.
+
+**Why the plan is not §58 again.** §58 planned ACTIONS up front and was rejected ("decides beforehand
+instead of seeing and doing"). `core/plan.py` holds only OUTCOMES ("the report is saved as PDF | it is in
+the folder"), revisable after every observation, optional (`update_plan`), and a turn without one behaves
+exactly as before. Which action comes next is still decided step by step from what she sees.
+
+What changed (each with tests in tests/unit or tools/motion_test.js):
+- **Failures have a kind** (`core/errors.py`): every failed result carries `error_kind`, `retryable`, and
+  for a timed-out action `may_still_complete`. Structured fields first, words only as a fallback; a
+  TypeError is "wrong arguments" only if the arguments do not bind to the signature.
+- **Turns end honestly**: a repeated final line is silence, not "[Task was stopped and abandoned by the
+  user]". A crash after tools ran keeps their record, answers every call of the batch and ends with an
+  assistant note (lesson 6 still holds; with nothing run the turn still rolls back, and the error still
+  reaches the runtime). Malformed tool JSON gets an ARGUMENT error instead of running with `{}`. Retry
+  back-off and the provider's Retry-After hold end at once on "stop". The forced final answer is abortable
+  and falls back to a summary of what ran. A provider answering only with error envelopes is explained.
+- **Interjections** (`core/interject.py`): stop = the runtime's own stop test on the phrase or its leading
+  clause; "stopwatch", "bus stop", "I cannot find it" no longer inject cancellation/constraint notes.
+- **Operator**: 3 unreadable replies in a row end the job; a failed Enter after typing is reported.
+- **Milestones with evidence**: done only when code finds evidence (the action verified itself, or a later
+  real look at the same kind of surface); only those earn extra rounds (3 each, max 18). Two failures of a
+  milestone -> one REPLAN note; a stuck check is the replan; max 3. `TASK_MAX_SECONDS` (900) is checked
+  only between rounds. The task card dict carries the plan (the widget is a follow-up).
+- **Recovery** (`core/recovery.py`): auto-retry only a transient failure of a read, once, abortable, never
+  for tools that retry inside; actions and timeouts are never retried; other routes are suggested. A call
+  the person declined is refused without asking again in that task, until they say something new.
+- **Body truth**: jump reports a timeout; all 12 reactions reach the page (7 were dropped); a failed STEP
+  no longer sets off the error state (bow+sweat+sad+shrug+facepalm); success is celebrated by task size.
+- **A living body** (`EVA_EXPRESSIVE`, **off by default**; Settings > Look and movement > "Living body"):
+  Python sends what happened (`core/inner_state.py` -> `appraise()`), the page integrates an inner state
+  (arousal, valence, confidence, effort, session mood) and expresses it every frame: tension, openness,
+  leaning into work, an uncertainty tilt with hysteresis, thinking that evolves (hand to chin after ~5 s),
+  restlessness when a step drags, a glance toward where she is about to act (through the attention
+  system's glance), gestures that vary in size and pace, interrupted gestures/reactions that fade out,
+  arm springs. With the flag off, tools/fixtures/motion_golden.json proves the body is bone-for-bone the
+  same as before. Re-record only on purpose: `EVA_RECORD_GOLDEN=1 node tools/motion_test.js`.
+- **Budget**: tests/unit/test_prompt_budget.py pins prompt + tool schemas per call (40,885 before; ceiling
+  +700 for `update_plan`).
+
+**Needs a look on the PC (cannot be verified on Linux):** turn on "Living body" and watch a few tasks
+(tool_start glances, thinking pose, a failed step, a finished task); run the scorecard before/after
+(`scorecard.bat`) for the planning changes; check a long operate_computer job is not cut by the wall clock.
+
+**Follow-ups (not in this branch):** verification probes for launch_app/close_window/files/browser
+(Windows), the plan checklist in the task card widget, speech loudness -> `setSpeechAudioLevel`, a
+performer -> `pointAt` link, deadlines for the remaining tools without one.
